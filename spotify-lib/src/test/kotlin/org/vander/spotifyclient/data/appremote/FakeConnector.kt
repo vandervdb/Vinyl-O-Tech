@@ -7,6 +7,8 @@ class FakeConnector : RemoteConnector {
     var listener: RemoteConnector.RemoteListener? = null
     var listArgs: Quadruple<Context, String, String, Boolean>? = null
     var disconnectedWith: Any? = null
+    var connectCount: Int = 0
+        private set
 
     override fun connect(
         context: Context,
@@ -15,6 +17,7 @@ class FakeConnector : RemoteConnector {
         showAuthView: Boolean,
         listener: RemoteConnector.RemoteListener,
     ) {
+        connectCount++
         this.listener = listener
         this.listArgs = Quadruple(context, clientId, redirectUrl, showAuthView)
     }

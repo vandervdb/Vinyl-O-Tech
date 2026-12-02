@@ -68,15 +68,17 @@ class SpotifyPlayerClient
             playerApi?.let { api ->
                 stateSubscription =
                     api.subscribeToPlayerState().setEventCallback { state ->
-                        val track: Track = state.track
+                        // The SDK sends a null track when nothing is loaded, despite its Java type.
+                        val track: Track? = state.track
                         logger.d(
                             TAG,
-                            "PlayerClient received new data: " + track.name + " by " + track.artist.name +
-                                "(paused: " + state.isPaused + " / coverUri: " + track.imageUri + ")",
+                            "PlayerClient received new data: ${track?.name} by ${track?.artist?.name}" +
+                                " (paused: ${state.isPaused} / coverUri: ${track?.imageUri})",
                         )
                         isPlaying = !state.isPaused
-                        _lastState.value = state.toPlayerStateData(logger)
-                        function(state.toPlayerStateData(logger))
+                        val data = state.toPlayerStateData(logger)
+                        _lastState.value = data
+                        function(data)
                     }
             } ?: run {
                 logger.e(TAG, "spotifyPlayerApi is null")

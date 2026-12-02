@@ -1,6 +1,7 @@
 package org.vander.spotifyclient.data.session
 
 import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import org.vander.core.domain.error.SessionError
 import org.vander.core.domain.session.SessionManager
 import org.vander.core.domain.state.SessionState
 import org.vander.core.logger.Logger
+import org.vander.spotifyclient.di.ApplicationScope
 import org.vander.spotifyclient.domain.appremote.AppRemoteProvider
 import org.vander.spotifyclient.domain.auth.AuthRepository
 import javax.inject.Inject
@@ -26,15 +28,18 @@ import javax.inject.Inject
  * [launchAuthorizationFlow], and feeds the Activity result back through [handleAuthResult],
  * which then exchanges the code for a token and connects the App Remote.
  *
- * The caller supplies the [CoroutineScope]: this manager is `@Singleton`-scoped and outlives
- * any screen, so it must not own the scope the work runs in.
+ * The work that must outlive a screen (the token exchange, the App Remote connection) runs in
+ * the injected `@ApplicationScope`, a `SupervisorJob` scope: a failure in one launch cannot
+ * cancel the scope and silently disable every later one. The App Remote calls are made on the
+ * main thread, where the SDK expects them.
  */
 internal class SpotifySessionManager
     @Inject
     constructor(
         private val remoteProvider: AppRemoteProvider,
         private val authRepository: AuthRepository,
-        private val context: Context,
+        @param:ApplicationContext private val context: Context,
+        @param:ApplicationScope private val scope: CoroutineScope,
         private val logger: Logger,
     ) : SessionManager {
         companion object {
@@ -44,8 +49,7 @@ internal class SpotifySessionManager
         private val _sessionState = MutableStateFlow<SessionState>(SessionState.Idle)
         override val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
 
-        private val dispatcher = Dispatchers.Main
-        private val scope = CoroutineScope(dispatcher)
+        private val dispatcher: CoroutineDispatcher = Dispatchers.Main
 
         override suspend fun resumeSession() {
             val tokens = authRepository.getTokens().getOrNull()

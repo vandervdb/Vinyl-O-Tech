@@ -1,11 +1,13 @@
 package org.vander.spotifyclient.data.appremote
 
 import android.content.Context
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.vander.core.domain.state.RemoteClientState
 import org.vander.core.logger.Logger
 import org.vander.spotifyclient.BuildConfig
@@ -14,6 +16,7 @@ import org.vander.spotifyclient.domain.appremote.RemoteConnector
 import org.vander.spotifyclient.utils.REDIRECT_URI
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 
 /**
  * Provides a connection to the Spotify App Remote.
@@ -36,41 +39,89 @@ class SpotifyAppRemoteProvider
             private const val TAG = "SpotifyAppRemoteProvider"
         }
 
-        private var _remoteState =
+        private val _remoteState =
             MutableStateFlow<RemoteClientState>(RemoteClientState.NotConnected)
         override val remoteState: StateFlow<RemoteClientState> = _remoteState.asStateFlow()
 
+        @Volatile
         private var remoteHandle: Any? = null
 
-        override suspend fun connect(context: Context): Result<Unit> {
-            _remoteState.update { RemoteClientState.Connecting }
+        /** Two callers (resume and authorization) can race to connect: the second waits and reuses. */
+        private val connectMutex = Mutex()
 
-            return suspendCancellableCoroutine { continuation ->
+        /**
+         * The SDK listener outlives the call: `onFailure` fires again when an established
+         * connection drops (the Spotify app is killed, for instance). The continuation is
+         * resumed at most once, guarded by `settled`; a later failure is routed to the state
+         * instead, where resuming again would throw `IllegalStateException: Already resumed`.
+         * The SDK calls back on the main thread, so the flag needs no further synchronisation.
+         */
+        @OptIn(ExperimentalCoroutinesApi::class) // resume(value, onCancellation)
+        override suspend fun connect(context: Context): Result<Unit> =
+            connectMutex.withLock {
+                if (remoteHandle != null && _remoteState.value == RemoteClientState.Connected) {
+                    return@withLock Result.success(Unit)
+                }
+                _remoteState.value = RemoteClientState.Connecting
 
-                connector.connect(
-                    context,
-                    BuildConfig.CLIENT_ID,
-                    REDIRECT_URI,
-                    false,
-                    object : RemoteConnector.RemoteListener {
-                        override fun onConnected(remote: Any) {
-                            logger.d(TAG, "Connected to remote")
-                            // Store the raw handle without forcing the SpotifyAppRemote type.
-                            // This keeps tests (which use a plain Any) safe and still allows
-                            // production code to retrieve the typed handle via get().
-                            remoteHandle = remote
-                            _remoteState.update { RemoteClientState.Connected }
-                            continuation.resumeWith(Result.success(Result.success(Unit)))
-                        }
+                suspendCancellableCoroutine { continuation ->
+                    var settled = false
+                    continuation.invokeOnCancellation { abandonConnecting() }
 
-                        override fun onFailure(error: Throwable) {
-                            _remoteState.update { RemoteClientState.Failed(error as Exception) }
-                            logger.e(TAG, "SpotifyAppRemote connection failed", error)
-                            continuation.resumeWith(Result.success(Result.failure(error)))
-                        }
-                    },
-                )
+                    connector.connect(
+                        context,
+                        BuildConfig.CLIENT_ID,
+                        REDIRECT_URI,
+                        false,
+                        object : RemoteConnector.RemoteListener {
+                            override fun onConnected(remote: Any) {
+                                if (settled) {
+                                    logger.w(TAG, "Unexpected second onConnected, ignored")
+                                    return
+                                }
+                                settled = true
+                                logger.d(TAG, "Connected to remote")
+                                // Store the raw handle without forcing the SpotifyAppRemote type.
+                                // This keeps tests (which use a plain Any) safe and still allows
+                                // production code to retrieve the typed handle via get().
+                                remoteHandle = remote
+                                _remoteState.value = RemoteClientState.Connected
+                                // If the caller was cancelled meanwhile, nobody owns this connection.
+                                continuation.resume(Result.success(Unit)) { _ -> release(remote) }
+                            }
+
+                            override fun onFailure(error: Throwable) {
+                                if (settled) {
+                                    onConnectionLost(error)
+                                    return
+                                }
+                                settled = true
+                                logger.e(TAG, "SpotifyAppRemote connection failed", error)
+                                remoteHandle = null
+                                _remoteState.value = RemoteClientState.Failed(error.asException())
+                                continuation.resume(Result.failure(error))
+                            }
+                        },
+                    )
+                }
             }
+
+        /** The caller stopped waiting: a pending "Connecting" must not stay on screen. */
+        private fun abandonConnecting() {
+            _remoteState.compareAndSet(RemoteClientState.Connecting, RemoteClientState.NotConnected)
+        }
+
+        private fun onConnectionLost(error: Throwable) {
+            logger.e(TAG, "SpotifyAppRemote connection lost", error)
+            remoteHandle = null
+            _remoteState.value = RemoteClientState.Failed(error.asException())
+        }
+
+        private fun release(remote: Any) {
+            if (remoteHandle === remote) remoteHandle = null
+            runCatching { connector.disconnect(remote) }
+                .onFailure { logger.e(TAG, "Connector disconnect failed", it) }
+            _remoteState.value = RemoteClientState.NotConnected
         }
 
         override fun get(): com.spotify.android.appremote.api.SpotifyAppRemote? =
@@ -82,14 +133,15 @@ class SpotifyAppRemoteProvider
             remoteHandle?.let { handle ->
                 try {
                     connector.disconnect(handle)
-                    _remoteState.update { RemoteClientState.NotConnected }
-                } catch (t: Throwable) {
-                    logger.e(TAG, "Connector disconnect failed", t)
-                    _remoteState.update { RemoteClientState.Failed(t as Exception) }
+                } catch (e: Exception) {
+                    logger.e(TAG, "Connector disconnect failed", e)
                 }
             }
 
             remoteHandle = null
-            _remoteState.update { RemoteClientState.NotConnected }
+            _remoteState.value = RemoteClientState.NotConnected
         }
     }
+
+/** [RemoteClientState.Failed] carries an [Exception]; an [Error] is wrapped rather than cast. */
+private fun Throwable.asException(): Exception = this as? Exception ?: Exception(this)
