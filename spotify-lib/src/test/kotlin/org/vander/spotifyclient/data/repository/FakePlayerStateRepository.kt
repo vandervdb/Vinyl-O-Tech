@@ -1,7 +1,10 @@
 package org.vander.spotifyclient.data.repository
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.vander.core.domain.data.PlaybackContext
 import org.vander.core.domain.player.PlayerStateRepository
@@ -12,10 +15,9 @@ class FakePlayerStateRepository : PlayerStateRepository {
     private val _playerStateData = MutableStateFlow(PlayerStateData.Companion.empty())
     override val playerStateData: StateFlow<PlayerStateData> = _playerStateData.asStateFlow()
 
-    private val _savedRemotelyChangedState =
-        MutableStateFlow<SavedRemotelyChangedState>(SavedRemotelyChangedState())
-    override val savedRemotelyChangedState: StateFlow<SavedRemotelyChangedState> =
-        _savedRemotelyChangedState.asStateFlow()
+    private val _savedRemotelyChangedState = MutableSharedFlow<SavedRemotelyChangedState>(extraBufferCapacity = 8)
+    override val savedRemotelyChangedState: SharedFlow<SavedRemotelyChangedState> =
+        _savedRemotelyChangedState.asSharedFlow()
 
     private val _playbackContext = MutableStateFlow(PlaybackContext.None)
     override val playbackContext: StateFlow<PlaybackContext> = _playbackContext.asStateFlow()
@@ -35,7 +37,7 @@ class FakePlayerStateRepository : PlayerStateRepository {
 
     /** Signals a track saved or unsaved from another device. */
     fun emitSavedRemotely(event: SavedRemotelyChangedState) {
-        _savedRemotelyChangedState.value = event
+        _savedRemotelyChangedState.tryEmit(event)
     }
 
     override suspend fun startListening() {

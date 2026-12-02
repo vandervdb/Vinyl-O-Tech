@@ -8,6 +8,6 @@ package org.vander.core.domain.state
  * @property trackId track it applies to; empty as long as no change was observed.
  */
 data class SavedRemotelyChangedState(
-    var isSaved: Boolean = false,
+    val isSaved: Boolean = false,
     val trackId: String = "",
 )

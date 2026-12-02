@@ -2,6 +2,7 @@ package org.vander.spotifyclient.data.repository
 
 import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
@@ -11,8 +12,6 @@ import org.vander.core.domain.state.PlayerStateData
 import org.vander.core.domain.state.SavedRemotelyChangedState
 import org.vander.core.logger.test.FakeLogger
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DefaultPlayerStateRepositoryTest {
@@ -60,51 +59,42 @@ class DefaultPlayerStateRepositoryTest {
         }
 
     @Test
-    fun `reception du meme etat emet un SavedRemotelyChangedState true puis reset`() =
+    fun `receiving the same state twice emits one saved-elsewhere event`() =
         runTest {
             val repo = SpotifyPlayerStateRepository(fakeClient, logger)
-
-            val state =
-                PlayerStateData(
-                    trackName = "Song",
-                    artistName = "Artist",
-                    albumName = "Album",
-                    coverId = "cover",
-                    trackId = "t1",
-                    isPaused = false,
-                    playing = true,
-                    paused = false,
-                    stopped = false,
-                    shuffling = false,
-                    repeating = false,
-                    seeking = false,
-                    skippingNext = false,
-                    skippingPrevious = false,
-                    positionMs = 10,
-                    durationMs = 100,
-                )
+            val state = PlayerStateData.empty().copy(trackId = "t1", playing = true, positionMs = 10)
 
             repo.savedRemotelyChangedState.test {
-                // initial false
-                val initial = awaitItem()
-                assertFalse(initial.isSaved)
-
                 repo.startListening()
                 runCurrent()
                 fakeClient.emit(state)
-                runCurrent()
-
                 fakeClient.emit(state)
 
-                val toggled: SavedRemotelyChangedState = awaitItem()
-                assertTrue(toggled.isSaved)
-                assertEquals("t1", toggled.trackId)
-
-                val reset: SavedRemotelyChangedState = awaitItem()
-                assertFalse(reset.isSaved)
-
-                cancelAndIgnoreRemainingEvents()
+                assertEquals(SavedRemotelyChangedState(isSaved = true, trackId = "t1"), awaitItem())
+                expectNoEvents()
             }
+        }
+
+    @Test
+    fun `a collector on another dispatcher still receives the saved-elsewhere event`() =
+        runTest {
+            // Regression test. Turbine collects unconfined, so it saw every value of the old
+            // StateFlow, set to true then reset to false. A real collector runs on its own
+            // dispatcher, and StateFlow is conflated: by the time it resumed, only the reset was
+            // left and the event was lost. Here the collector is queued on the test scheduler and
+            // only runs after both pushes, as it would on Dispatchers.Default.
+            val repo = SpotifyPlayerStateRepository(fakeClient, logger)
+            val state = PlayerStateData.empty().copy(trackId = "t1")
+            val received = mutableListOf<SavedRemotelyChangedState>()
+            backgroundScope.launch { repo.savedRemotelyChangedState.collect { received += it } }
+            repo.startListening()
+            runCurrent()
+
+            fakeClient.emit(state)
+            fakeClient.emit(state)
+            runCurrent()
+
+            assertEquals(listOf(SavedRemotelyChangedState(isSaved = true, trackId = "t1")), received)
         }
 
     @Test
