@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.vander.core.domain.state.RemoteClientState
 import org.vander.core.logger.test.FakeLogger
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -112,5 +113,70 @@ class SpotifyAppRemoteProviderTest {
             assertEquals(RemoteClientState.NotConnected, providerWithHandle.remoteState.value)
             assertEquals(null, providerWithHandle.getRemoteHandle())
             assertEquals(handle, connector.disconnectedWith)
+        }
+
+    @Test
+    fun `a dropped connection after onConnected moves to Failed without crashing`() =
+        runTest {
+            // The SDK calls onFailure again when an established connection drops. Resuming the
+            // same continuation twice used to throw IllegalStateException: Already resumed.
+            val connect = async { provider.connect(mockk(relaxed = true)) }
+            runCurrent()
+            connector.listener!!.onConnected(Any())
+            connect.await()
+            val dropped = RuntimeException("Spotify app killed")
+
+            connector.listener!!.onFailure(dropped)
+
+            assertEquals(RemoteClientState.Failed(dropped), provider.remoteState.value)
+            assertNull(provider.getRemoteHandle())
+        }
+
+    @Test
+    fun `a caller cancelled before the SDK answers leaves no orphan connection`() =
+        runTest {
+            val connect = async { provider.connect(mockk(relaxed = true)) }
+            runCurrent()
+
+            connect.cancel()
+            runCurrent()
+            assertEquals(RemoteClientState.NotConnected, provider.remoteState.value)
+
+            val late = Any()
+            connector.listener!!.onConnected(late)
+            runCurrent()
+
+            assertEquals(late, connector.disconnectedWith)
+            assertNull(provider.getRemoteHandle())
+            assertEquals(RemoteClientState.NotConnected, provider.remoteState.value)
+        }
+
+    @Test
+    fun `connect while already connected reuses the connection`() =
+        runTest {
+            val first = async { provider.connect(mockk(relaxed = true)) }
+            runCurrent()
+            connector.listener!!.onConnected(Any())
+            first.await()
+
+            val second = provider.connect(mockk(relaxed = true))
+
+            assertTrue(second.isSuccess)
+            assertEquals(1, connector.connectCount)
+        }
+
+    @Test
+    fun `an Error from the SDK is wrapped, not cast`() =
+        runTest {
+            val connect = async { provider.connect(mockk(relaxed = true)) }
+            runCurrent()
+            val error = NoClassDefFoundError("SpotifyAppRemote")
+
+            connector.listener!!.onFailure(error)
+
+            assertTrue(connect.await().isFailure)
+            val state = provider.remoteState.value
+            assertTrue(state is RemoteClientState.Failed)
+            assertEquals(error, state.error.cause)
         }
 }
