@@ -1,5 +1,6 @@
 package org.vander.core.domain.player
 
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.vander.core.domain.data.PlaybackContext
 import org.vander.core.domain.state.PlayerStateData
@@ -16,8 +17,14 @@ interface PlayerStateRepository {
     /** Latest player snapshot; starts at [PlayerStateData.empty]. */
     val playerStateData: StateFlow<PlayerStateData>
 
-    /** Last "track saved" change observed from another device. */
-    val savedRemotelyChangedState: StateFlow<SavedRemotelyChangedState>
+    /**
+     * One event per "track saved" change observed from another device.
+     *
+     * A [SharedFlow], not a [StateFlow]: this is an event, not a level. A StateFlow is
+     * conflated, so a value followed by a reset can reach a collector as the reset alone,
+     * and the event is lost. Nothing is replayed to a late collector.
+     */
+    val savedRemotelyChangedState: SharedFlow<SavedRemotelyChangedState>
 
     /**
      * What playback is running from, on the App Remote's own channel — it does not change
