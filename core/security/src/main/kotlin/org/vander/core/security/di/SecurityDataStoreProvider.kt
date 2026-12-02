@@ -2,7 +2,9 @@ package org.vander.core.security.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.Module
 import dagger.Provides
@@ -11,7 +13,16 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 
-private val Context.securityDataStore by preferencesDataStore(name = "security_store")
+/**
+ * A corrupted file (a crash mid-write, a full disk) makes every read throw `CorruptionException`
+ * for good, and `clear()` too, since `edit` reads first: only wiping the app's data would get
+ * out of it. Starting over from an empty file loses the session and the keyset, which a new
+ * sign-in rebuilds.
+ */
+private val Context.securityDataStore by preferencesDataStore(
+    name = "security_store",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * Provides the single `security_store` Preferences DataStore backing this module.

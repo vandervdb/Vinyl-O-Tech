@@ -9,7 +9,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
 import org.vander.core.logger.test.FakeLogger
+import java.security.GeneralSecurityException
 import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -98,4 +100,65 @@ class TinkKeysetHandleProviderTest {
                 logger.contains(FakeLogger.Entry.Level.ERROR, "TinkKeysetHandleProvider", "could not be decrypted"),
             )
         }
+
+    @Test
+    fun `a Keystore failure keeps the stored keyset and reports a transient error`() =
+        runTest {
+            // The case that used to destroy every stored token: the master key is fine, the
+            // Keystore just failed for a moment.
+            val repository = FakeKeysetRepository()
+            TinkKeysetHandleProvider(repository, masterKeyAead, FakeLogger()).getOrCreateKeysetHandle()
+            val stored = repository.read()
+            val flaky = FlakyAead(masterKeyAead, failuresLeft = 2)
+
+            assertFailsWith<KeystoreUnavailableException> {
+                TinkKeysetHandleProvider(repository, flaky, FakeLogger()).getOrCreateKeysetHandle()
+            }
+
+            assertContentEquals(stored, repository.read())
+        }
+
+    @Test
+    fun `the next call after a Keystore failure reads the same keyset`() =
+        runTest {
+            val repository = FakeKeysetRepository()
+            val first = TinkKeysetHandleProvider(repository, masterKeyAead, FakeLogger()).getOrCreateKeysetHandle()
+            val provider =
+                TinkKeysetHandleProvider(repository, FlakyAead(masterKeyAead, failuresLeft = 2), FakeLogger())
+
+            assertFailsWith<KeystoreUnavailableException> { provider.getOrCreateKeysetHandle() }
+            val second = provider.getOrCreateKeysetHandle()
+
+            val plainText = "spotify-refresh-token".toByteArray()
+            assertContentEquals(
+                plainText,
+                second.aead().decrypt(first.aead().encrypt(plainText, byteArrayOf()), byteArrayOf()),
+            )
+        }
+
+    /** A master key whose first [failuresLeft] calls fail, as a busy Keystore does. */
+    private class FlakyAead(
+        private val delegate: Aead,
+        private var failuresLeft: Int,
+    ) : Aead {
+        override fun encrypt(
+            plaintext: ByteArray,
+            associatedData: ByteArray,
+        ): ByteArray {
+            failIfFlaky()
+            return delegate.encrypt(plaintext, associatedData)
+        }
+
+        override fun decrypt(
+            ciphertext: ByteArray,
+            associatedData: ByteArray,
+        ): ByteArray {
+            failIfFlaky()
+            return delegate.decrypt(ciphertext, associatedData)
+        }
+
+        private fun failIfFlaky() {
+            if (failuresLeft-- > 0) throw GeneralSecurityException("Keystore operation failed")
+        }
+    }
 }
