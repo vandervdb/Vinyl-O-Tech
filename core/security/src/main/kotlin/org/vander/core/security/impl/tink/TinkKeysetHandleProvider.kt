@@ -11,13 +11,17 @@ import kotlinx.coroutines.sync.withLock
 import org.vander.core.logger.Logger
 import org.vander.core.security.api.KeysetRepository
 import org.vander.core.security.di.MasterKeyAead
+import java.io.IOException
 import java.security.GeneralSecurityException
+import java.security.ProviderException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "TinkKeysetHandleProvider"
 private const val DATA_KEYSET_TEMPLATE = "AES256_GCM"
 private val KEYSET_ASSOCIATED_DATA = "core-security-keyset".toByteArray()
+private val PROBE = "core-security-probe".toByteArray()
+private val PROBE_AD = "core-security-probe-ad".toByteArray()
 
 // KeysetHandle.getPrimitive(Class) is deprecated in favor of the explicit-Configuration
 // overload; RegistryConfiguration.get() reproduces the exact same (registry-based) behavior.
@@ -85,11 +89,21 @@ class TinkKeysetHandleProvider
                         KEYSET_ASSOCIATED_DATA,
                     )
                 } catch (e: GeneralSecurityException) {
-                    // The master key lives in the Keystore, which no backup carries: a keyset
-                    // restored onto a new install, or one whose key was invalidated, can never be
-                    // read again. Keeping it would fail every call for good, so it is replaced;
-                    // what it encrypted was already lost with the key.
+                    // Two very different causes raise the same exception. The keyset can be
+                    // undecryptable for good (restored from a backup onto a new install, or its
+                    // master key was invalidated), and then keeping it would fail every call. Or
+                    // the Keystore can be failing for a moment, which it does on some devices,
+                    // and then replacing the keyset would destroy every token it protects.
+                    // A round trip through the master key tells them apart.
+                    if (!masterKeyWorks()) {
+                        logger.e(TAG, "Keystore unavailable, keeping the stored keyset", e)
+                        throw KeystoreUnavailableException(e)
+                    }
                     logger.e(TAG, "Stored keyset could not be decrypted, generating a new one", e)
+                } catch (e: ProviderException) {
+                    // A Keystore failure surfaced as a RuntimeException: transient as well.
+                    logger.e(TAG, "Keystore failure while reading the keyset", e)
+                    throw KeystoreUnavailableException(e)
                 }
             }
 
@@ -99,4 +113,25 @@ class TinkKeysetHandleProvider
             )
             return handle
         }
+
+        /** Encrypts then decrypts a probe with the master key; false on any Keystore failure. */
+        @Suppress("TooGenericExceptionCaught") // Keystore failures surface as several unrelated types.
+        private fun masterKeyWorks(): Boolean =
+            try {
+                masterKeyAead.decrypt(masterKeyAead.encrypt(PROBE, PROBE_AD), PROBE_AD).contentEquals(PROBE)
+            } catch (e: GeneralSecurityException) {
+                logger.e(TAG, "Master key probe failed", e)
+                false
+            } catch (e: RuntimeException) {
+                logger.e(TAG, "Master key probe failed", e)
+                false
+            }
     }
+
+/**
+ * The Android Keystore could not be used right now. An [IOException] on purpose: callers
+ * already treat those as transient (retry, do not clear), which is what this is.
+ */
+class KeystoreUnavailableException(
+    cause: Throwable,
+) : IOException("Android Keystore unavailable", cause)
