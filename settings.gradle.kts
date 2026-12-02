@@ -51,13 +51,11 @@ run {
         properties.load(propertiesFile.inputStream())
 
         val clientId = properties["CLIENT_ID"] ?: error("CLIENT_ID missing")
-        val clientSecret = properties["CLIENT_SECRET"] ?: error("CLIENT_SECRET missing")
 
         gradle.extra.also {
             it.set("spotifyClientId", clientId.toString())
-            it.set("spotifyClientSecret", clientSecret.toString())
         }
     } else {
-        logger.error("No local.properties file found! It must contain CLIENT_ID and CLIENT_SECRET.")
+        logger.error("No local.properties file found! It must contain CLIENT_ID.")
     }
 }

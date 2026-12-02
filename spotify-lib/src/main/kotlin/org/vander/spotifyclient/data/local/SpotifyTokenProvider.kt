@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.vander.core.logger.Logger
+import org.vander.spotifyclient.data.remote.datasource.AccountsServiceException
 import org.vander.spotifyclient.domain.auth.AuthRepository
 import javax.inject.Inject
 
@@ -43,7 +44,16 @@ internal class SpotifyTokenProvider
                 val renewed =
                     authRepository
                         .fetchRefreshedTokenResponse(stored.refreshToken)
-                        .getOrElse { return Result.failure(it) }
+                        .getOrElse { error ->
+                            if (error is AccountsServiceException && error.isRejectedGrant) {
+                                // Retrying cannot help: the refresh token is revoked, or was issued
+                                // to the former client-secret flow. Clearing it makes the next
+                                // start ask for a new sign-in instead of failing every call.
+                                logger.e(TAG, "Refresh token rejected, clearing the session", error)
+                                authRepository.clearSessionTokens()
+                            }
+                            return Result.failure(error)
+                        }
                 // Once Spotify has answered, the old refresh token may already be revoked: losing
                 // this write to a cancellation would leave the session unrecoverable.
                 withContext(NonCancellable) { authRepository.storeTokenResponse(renewed) }

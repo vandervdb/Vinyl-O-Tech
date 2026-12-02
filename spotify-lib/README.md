@@ -108,7 +108,7 @@ Three consequences worth knowing before touching this:
   every screen, so it must not own the scope the token exchange runs in. `AppRoot` passes
   `lifecycleOwner.lifecycleScope`; cancelling it aborts the session mid-flight.
 - **The code-for-token exchange is a Web API call**, made with its own client
-  (`@Named("AuthHttpClient")`, Basic auth, no bearer plugin) — the bearer plugin would
+  (`@Named("AuthHttpClient")`, PKCE, no bearer plugin) — the bearer plugin would
   send a token that does not exist yet.
 
 ---
@@ -203,7 +203,7 @@ qualifiers pick which one you get:
 
 | Qualifier | Base URL | Bearer plugin | Used by |
 |---|---|---|---|
-| `AuthHttpClient` | `accounts.spotify.com/api/` | no (Basic header) | `SpotifyRemoteAuthDataSource` |
+| `AuthHttpClient` | `accounts.spotify.com/api/` | no (PKCE, `client_id` in the form) | `SpotifyRemoteAuthDataSource` |
 | `auth_api_v1_client` | `api.spotify.com/v1/` | yes | the four `Remote*DataSource` |
 | `public_api_v1_client` | `api.spotify.com/v1/` | no | **nothing — declared, never injected** |
 
@@ -224,13 +224,10 @@ consumer configures the library through `AuthConfigK`, not by reading its endpoi
 | `SpotifySessionManager` | injected into `SpotifyConnectionViewModel` / `SpotifyPlayerViewModel`; reached from `AppRoot` through `SpotifySessionEntryPoint` |
 | `PlayerUseCase`, `PlaylistUseCase` | `SpotifyPlayerViewModel`, `SpotifyPlaylistViewModel` |
 | `LibraryRepository`, `UserRepository` | ViewModels, by constructor injection |
-| `SpotifyAuthorizationActivity` | `MainActivity` extends it |
-
-`SpotifyAuthorizationActivity` carries no logic: the point is the manifest declaration in
-this module, which registers the `VIEW`/`BROWSABLE` intent filter for the redirect URI.
+The redirect URI is received by the auth library's own `RedirectUriReceiverActivity`:
+this module's manifest only adds its `VIEW`/`BROWSABLE` intent filter, as auth 5.x requires.
 Scheme and host come from the `redirectSchemeName` / `redirectHostName` manifest
-placeholders, set in **both** `spotify-lib/build.gradle.kts` and `app/build.gradle.kts`,
-and must keep matching `REDIRECT_URI` — three places for one value.
+placeholders, set in `app/build.gradle.kts`, and must keep matching `REDIRECT_URI`.
 
 `rememberSpotifySessionManager()` in `:app` reaches the singleton through an
 `@EntryPoint` rather than by injection, because a `@Composable` is not a Hilt-constructed

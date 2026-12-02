@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.vander.core.domain.data.TokenResponse
 import org.vander.core.logger.test.FakeLogger
+import org.vander.spotifyclient.data.remote.datasource.AccountsServiceException
 import org.vander.spotifyclient.domain.auth.AuthRepository
 import org.vander.spotifyclient.domain.auth.SessionTokens
 
@@ -63,6 +64,37 @@ class SpotifyTokenProviderTest {
         }
 
     @Test
+    fun `a rejected grant clears the session so the next start asks to sign in`() =
+        runTest {
+            // A refresh token issued to the former client-secret flow, or revoked: retrying
+            // cannot help, and keeping it would fail every Web API call.
+            val repository =
+                FakeAuthRepository(
+                    stored = session("A"),
+                    refreshResult = Result.failure(AccountsServiceException(400, "invalid_grant", "revoked")),
+                )
+
+            val result = SpotifyTokenProvider(repository, FakeLogger()).refresh(staleAccessToken = "A")
+
+            assertTrue(result.isFailure)
+            assertEquals(1, repository.clearCalls)
+        }
+
+    @Test
+    fun `a transient refresh failure keeps the session`() =
+        runTest {
+            val repository =
+                FakeAuthRepository(
+                    stored = session("A"),
+                    refreshResult = Result.failure(AccountsServiceException(503, null, "unavailable")),
+                )
+
+            SpotifyTokenProvider(repository, FakeLogger()).refresh(staleAccessToken = "A")
+
+            assertEquals(0, repository.clearCalls)
+        }
+
+    @Test
     fun `no stored session fails and is logged`() =
         runTest {
             val logger = FakeLogger()
@@ -89,6 +121,8 @@ class SpotifyTokenProviderTest {
             private set
         var storeCalls = 0
             private set
+        var clearCalls = 0
+            private set
 
         override suspend fun fetchRefreshedTokenResponse(refreshToken: String): Result<TokenResponse> {
             refreshCalls++
@@ -108,7 +142,11 @@ class SpotifyTokenProviderTest {
         override suspend fun fetchTokenResponse(authorizationCode: String): Result<TokenResponse> =
             error("Not used by the token provider")
 
-        override suspend fun clearSessionTokens(): Result<Unit> = error("Not used by the token provider")
+        override suspend fun clearSessionTokens(): Result<Unit> {
+            clearCalls++
+            stored = null
+            return Result.success(Unit)
+        }
     }
 
     private companion object {
