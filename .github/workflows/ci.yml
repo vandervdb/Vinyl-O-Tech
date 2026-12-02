@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Lets CI be started by hand (Actions tab or API) when a push did not trigger it.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
