@@ -7,15 +7,17 @@ import androidx.activity.result.contract.ActivityResultContract
 import com.spotify.sdk.android.auth.AuthorizationClient
 import com.spotify.sdk.android.auth.AuthorizationRequest
 import com.spotify.sdk.android.auth.AuthorizationResponse
+import com.spotify.sdk.android.auth.PKCEInformationFactory
 import org.vander.core.domain.auth.AuthorizationOptions
 import org.vander.core.domain.auth.AuthorizationOutcome
 import org.vander.spotifyclient.domain.auth.SpotifyAuthConfig
 import javax.inject.Inject
 
-class SpotifyAuthorizationContract
+internal class SpotifyAuthorizationContract
     @Inject
     constructor(
         private val config: SpotifyAuthConfig,
+        private val pkceVerifierStore: PkceVerifierStore,
     ) : ActivityResultContract<AuthorizationOptions, AuthorizationOutcome>() {
         override fun createIntent(
             context: Context,
@@ -23,9 +25,14 @@ class SpotifyAuthorizationContract
         ): Intent {
             val activity =
                 context as? Activity ?: error("SpotifyAuthorizationContract must be launched from an Activity")
+            // Authorization code + PKCE: the app proves it started the login with a one-time
+            // secret (the verifier) instead of a client secret shipped in every APK.
+            val pkce = PKCEInformationFactory.create()
+            pkceVerifierStore.remember(pkce.verifier)
             val request =
                 AuthorizationRequest
                     .Builder(config.clientId, AuthorizationResponse.Type.CODE, config.redirectUri)
+                    .setPkceInformation(pkce)
                     .setScopes(SpotifyScope.required)
                     .setShowDialog(input.forceApprovalDialog)
                     .build()

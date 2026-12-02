@@ -5,8 +5,8 @@ import org.vander.core.dto.TokenResponseDto
 /**
  * Exchanges an authorization code for a token pair against the Spotify accounts service.
  *
- * The only call in the app that authenticates with the client secret rather than a bearer
- * token, which is why it sits apart from the other data sources.
+ * The only calls in the app made without a bearer token (they are how one is obtained), which
+ * is why they sit apart from the other data sources. Authorization Code + PKCE: no client secret.
  */
 internal interface RemoteAuthDataSource {
     /**

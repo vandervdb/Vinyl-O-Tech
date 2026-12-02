@@ -110,8 +110,8 @@ Correspondance avec le monorepo d'origine, pour retrouver ses traces :
 ./gradlew checkVersionHardcodedUsages
 ```
 
-**Identifiants** : `CLIENT_ID` et `CLIENT_SECRET` sont lus depuis `local.properties`
-à la racine (voir `settings.gradle.kts`). Jamais commités.
+**Identifiants** : `CLIENT_ID` est lu depuis `local.properties` à la racine (voir
+`settings.gradle.kts`). Pas de `CLIENT_SECRET` : l'auth passe par Authorization Code + PKCE.
 
 **Versions** : Gradle 8.14.5 · AGP 8.13.2 · Kotlin 2.4.0 · compileSdk 35 · minSdk 26.
 Compose est compilé par `org.jetbrains.kotlin.plugin.compose`, pas par

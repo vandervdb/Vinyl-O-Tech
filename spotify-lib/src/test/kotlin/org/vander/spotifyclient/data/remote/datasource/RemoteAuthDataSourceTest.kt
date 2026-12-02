@@ -16,31 +16,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.vander.core.logger.test.FakeLogger
 import org.vander.spotifyclient.BuildConfig.CLIENT_ID
-import org.vander.spotifyclient.BuildConfig.CLIENT_SECRET
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
+import org.vander.spotifyclient.data.auth.PkceVerifierStore
 
 class RemoteAuthDataSourceTest {
+    private val verifierStore = PkceVerifierStore()
+
     // --- fetchAccessToken
 
     @Test
-    fun `the code exchange authenticates the app with a Basic header`() =
+    fun `the code exchange sends the PKCE verifier and client id, and no secret`() =
         runTest {
             val engine = jsonEngine(TOKEN_WITH_REFRESH)
+            verifierStore.remember(VERIFIER)
 
             dataSource(engine).fetchAccessToken(CODE)
 
             val request = engine.requestHistory.single()
-            assertBasicCredentials(request.headers[HttpHeaders.Authorization])
+            assertNull(request.headers[HttpHeaders.Authorization])
             val form = (request.body as FormDataContent).formData
             assertEquals("authorization_code", form["grant_type"])
             assertEquals(CODE, form["code"])
+            assertEquals(CLIENT_ID, form["client_id"])
+            assertEquals(VERIFIER, form["code_verifier"])
+        }
+
+    @Test
+    fun `the verifier is used once`() =
+        runTest {
+            verifierStore.remember(VERIFIER)
+            val source = dataSource(jsonEngine(TOKEN_WITH_REFRESH))
+
+            source.fetchAccessToken(CODE)
+
+            assertNull(verifierStore.take())
+        }
+
+    @Test
+    fun `without a verifier the exchange fails before any request, logged`() =
+        runTest {
+            // The process died while the login page was open: the in-memory verifier is gone.
+            val engine = jsonEngine(TOKEN_WITH_REFRESH)
+            val logger = FakeLogger()
+
+            val result = dataSource(engine, logger).fetchAccessToken(CODE)
+
+            assertTrue(result.isFailure)
+            assertTrue(engine.requestHistory.isEmpty())
+            assertTrue(logger.contains(FakeLogger.Entry.Level.ERROR, TAG, "No PKCE code verifier"))
         }
 
     @Test
     fun `a replayed code fails with the accounts service error, logged`() =
         runTest {
             val logger = FakeLogger()
+            verifierStore.remember(VERIFIER)
 
             val result =
                 dataSource(
@@ -56,25 +85,23 @@ class RemoteAuthDataSourceTest {
     // --- refreshAccessToken
 
     @Test
-    fun `the refresh authenticates the app with a Basic header, not a client-id field`() =
+    fun `the refresh identifies the app by client id, without a Basic header`() =
         runTest {
-            // The app uses the client-secret flow: Spotify requires the Basic header on refresh
-            // too, and client_id in the body is only for PKCE.
+            // PKCE flow: Spotify expects client_id in the body and no client authentication.
             val engine = jsonEngine(TOKEN_WITHOUT_REFRESH)
 
             dataSource(engine).refreshAccessToken(REFRESH_TOKEN)
 
             val request = engine.requestHistory.single()
-            assertBasicCredentials(request.headers[HttpHeaders.Authorization])
+            assertNull(request.headers[HttpHeaders.Authorization])
             val form = (request.body as FormDataContent).formData
             assertEquals("refresh_token", form["grant_type"])
             assertEquals(REFRESH_TOKEN, form["refresh_token"])
-            assertNull(form["client-id"])
-            assertNull(form["client_id"])
+            assertEquals(CLIENT_ID, form["client_id"])
         }
 
     @Test
-    fun `a revoked refresh token fails with the accounts service error, logged`() =
+    fun `a revoked refresh token fails with a rejected-grant error, logged`() =
         runTest {
             val logger = FakeLogger()
 
@@ -84,9 +111,21 @@ class RemoteAuthDataSourceTest {
                     logger,
                 ).refreshAccessToken(REFRESH_TOKEN)
 
-            val message = result.exceptionOrNull()?.message.orEmpty()
+            val error = result.exceptionOrNull()
+            assertTrue(error is AccountsServiceException && error.isRejectedGrant)
+            val message = error?.message.orEmpty()
             assertTrue(message, message.contains("invalid_grant: Refresh token revoked"))
             assertTrue(logger.contains(FakeLogger.Entry.Level.ERROR, TAG, "Error refreshing the access token"))
+        }
+
+    @Test
+    fun `a server error is not a rejected grant`() =
+        runTest {
+            val result =
+                dataSource(jsonEngine("oops", HttpStatusCode.InternalServerError)).refreshAccessToken(REFRESH_TOKEN)
+
+            val error = result.exceptionOrNull()
+            assertTrue(error is AccountsServiceException && !error.isRejectedGrant)
         }
 
     @Test
@@ -99,14 +138,6 @@ class RemoteAuthDataSourceTest {
             assertEquals("new-access", token.accessToken)
             assertNull(token.refreshToken)
         }
-
-    // assertTrue rather than assertEquals: a failure message must not print the encoded client
-    // secret into a test report or a CI log.
-    @OptIn(ExperimentalEncodingApi::class)
-    private fun assertBasicCredentials(header: String?) {
-        val expected = "Basic " + Base64.encode("$CLIENT_ID:$CLIENT_SECRET".toByteArray())
-        assertTrue("Authorization is not the app's Basic credentials", header == expected)
-    }
 
     private fun jsonEngine(
         body: String,
@@ -124,6 +155,7 @@ class RemoteAuthDataSourceTest {
         logger: FakeLogger = FakeLogger(),
     ) = SpotifyRemoteAuthDataSource(
         httpClient = HttpClient(engine) { defaultRequest { url(BASE_URL) } },
+        pkceVerifierStore = verifierStore,
         logger = logger,
     )
 
@@ -133,6 +165,8 @@ class RemoteAuthDataSourceTest {
         const val CODE = "auth-code"
 
         const val REFRESH_TOKEN = "refresh-token"
+
+        const val VERIFIER = "pkce-code-verifier"
 
         const val TAG = "SpotifyRemoteAuthDataSource"
 

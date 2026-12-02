@@ -39,10 +39,12 @@ android {
 
         testInstrumentationRunner = "org.vander.spotifyclient.HiltTestRunner"
 
-        val spotifyClientSecret = gradle.extra["spotifyClientSecret"] as String
         val spotifyClientId = gradle.extra["spotifyClientId"] as String
-        buildConfigField("String", "CLIENT_SECRET", "\"$spotifyClientSecret\"")
         buildConfigField("String", "CLIENT_ID", "\"$spotifyClientId\"")
+        // The redirect intent filter in this module's manifest needs them, and so does its own
+        // manifest merge (unit tests included). Must match REDIRECT_URI and app/build.gradle.kts.
+        manifestPlaceholders["redirectSchemeName"] = "org-vander-androidapp"
+        manifestPlaceholders["redirectHostName"] = "callback"
     }
 
     buildTypes {
@@ -127,7 +129,8 @@ dependencies {
     // --- Spotify SDK (provided by consumer apps)
     // Use compileOnly here to avoid bundling local AARs into this AAR (AGP restriction)
     compileOnly(files("libs/spotify-app-remote-release-0.8.0.aar"))
-    compileOnly(files("libs/spotify-auth-release-2.1.0.aar"))
+    // From Maven Central, so it can be a normal dependency: no AAR-in-AAR restriction.
+    implementation(libs.spotify.auth)
 
     // --- AndroidX Utils
     implementation(libs.androidx.browser)

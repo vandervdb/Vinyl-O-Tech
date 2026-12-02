@@ -116,7 +116,7 @@ components. The design system lives apart, in `designsystem/`.
 
 - JDK 17
 - Android SDK, `ANDROID_HOME` set
-- A Spotify developer application (client ID + secret)
+- A Spotify developer application (client ID; no secret: the app uses Authorization Code + PKCE)
 - The Spotify app installed on the device, for App Remote playback
 
 ---
@@ -128,7 +128,6 @@ git-ignored and **must never be committed**:
 
 ```properties
 CLIENT_ID=xxxx
-CLIENT_SECRET=yyyy
 ```
 
 `settings.gradle.kts` reads them and exposes them through `BuildConfig`; without them
