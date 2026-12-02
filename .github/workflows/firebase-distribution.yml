@@ -1,0 +1,81 @@
+# Ships the debug APK to Firebase App Distribution testers, but only once CI is green on main.
+# Can also be started by hand from the Actions tab (workflow_dispatch).
+name: Firebase App Distribution
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: firebase-distribution
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  distribute:
+    name: Build and distribute debug APK
+    # workflow_run fires on every CI completion, failed ones included: only ship a green build.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Build exactly the commit CI validated, not whatever main points to by now.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Write local.properties
+        env:
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+        run: |
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            echo "CLIENT_ID=$CLIENT_ID"
+            echo "CLIENT_SECRET=$CLIENT_SECRET"
+          } > local.properties
+
+      # Each runner otherwise generates a fresh debug keystore, so every build would carry a
+      # different signature: testers could not install it over the previous one, and the
+      # SHA-1 registered in the Spotify dashboard would never match. Optional secret.
+      - name: Restore debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::warning::DEBUG_KEYSTORE_BASE64 is not set: this APK is signed with a throwaway key."
+            exit 0
+          fi
+          mkdir -p ~/.android
+          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > ~/.android/debug.keystore
+
+      - name: Assemble debug
+        run: ./gradlew :app:assembleDebug
+
+      - name: Upload to Firebase App Distribution
+        env:
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          TESTER_GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          credentials="$RUNNER_TEMP/firebase-sa.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$credentials"
+          git log -1 --format='%h %s' "$COMMIT_SHA" > "$RUNNER_TEMP/release-notes.txt"
+          GOOGLE_APPLICATION_CREDENTIALS="$credentials" npx --yes firebase-tools@14 \
+            appdistribution:distribute app/build/outputs/apk/debug/app-debug.apk \
+            --app "$FIREBASE_APP_ID" \
+            --groups "$TESTER_GROUPS" \
+            --release-notes-file "$RUNNER_TEMP/release-notes.txt"
